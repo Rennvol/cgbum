@@ -1,209 +1,240 @@
 package eu.kanade.tachiyomi.extension.id.cgbum
 
-import eu.kanade.tachiyomi.network.GET
+import android.util.Base64
+import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
-import keiyoushi.network.rateLimit
+import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.source.model.getUrlWithoutDomain
+import keiyoushi.utils.MarkdownDescription
+import keiyoushi.utils.array
 import keiyoushi.utils.asJsoup
-import keiyoushi.utils.firstInstanceOrNull
-import keiyoushi.utils.tryParseDate
+import keiyoushi.utils.decodeHex
+import keiyoushi.utils.firstInstance
+import keiyoushi.utils.int
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.sha256
+import keiyoushi.utils.string
+import keiyoushi.utils.toJsonElement
+import keiyoushi.utils.toJsonRequestBody
+import keiyoushi.utils.xorInPlace
 import kotlinx.serialization.json.JsonElement
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.jsoup.nodes.Document
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
+import org.jsoup.nodes.Element
+import java.security.SecureRandom
 
 @Source
 abstract class Cgbum : KeiSource() {
 
-    override fun OkHttpClient.Builder.configureClient() = apply {
-        rateLimit(20) { it.host == "img.cgbum.com" }
-        rateLimit(2)
-    }
+    private val sid = ByteArray(24).also(SecureRandom()::nextBytes).toHexString()
 
-    override fun imageRequest(page: Page): Request {
-        val h = headers.newBuilder().set("Referer", page.url).build()
-        return GET(page.imageUrl!!, h)
-    }
+    @Volatile
+    private var grant = ""
 
-    private val dateFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ROOT)
-    private val dateFmtJakarta = ZoneId.of("Asia/Jakarta")
-    private val chapterRegex = Regex("""(?:Chapter|Ch\.)\s+([0-9]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
+    @Volatile
+    private var nextPage: NextPage? = null
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val url = "$baseUrl/daftar-komik?page=$page".toHttpUrl()
-        return mangaListParse(client.get(url).asJsoup())
-    }
+    private val readerAccessHeaders
+        get() = headers.newBuilder()
+            .set("X-Reader-Access", "1")
+            .build()
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val url = "$baseUrl/last-update?type=normal&page=$page".toHttpUrl()
-        return mangaListParse(client.get(url).asJsoup())
-    }
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getMangaList("$baseUrl/populer".toHttpUrl(), page)
 
-    override fun getFilterList(data: JsonElement?): FilterList = FilterList(TypeFilter(), StatusFilter(), GenreFilter(), SortFilter())
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getMangaList(listUrl().addQueryParameter("sort", "latest").build(), page)
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
-        val q = query.trim()
-        if (q.isNotEmpty()) {
-            val url = "$baseUrl/cari/$q?page=$page".toHttpUrl()
-            val doc = client.get(url).asJsoup()
-            if (doc.selectFirst("article.comic-card, a[href*=/komik/]") == null && doc.text().contains("tidak ditemukan", true)) {
-                return MangasPage(emptyList(), false)
-            }
-            return mangaListParse(doc)
+        if (query.isNotBlank()) {
+            val url = "$baseUrl/cari".toHttpUrl().newBuilder()
+                .addQueryParameter("q", query)
+                .addQueryParameter("sort", filters.firstInstance<SearchSortFilter>().value)
+                .build()
+            return getMangaList(url, page)
         }
-        val type = filters.firstInstanceOrNull<TypeFilter>()?.toUriPart() ?: "all"
-        val status = filters.firstInstanceOrNull<StatusFilter>()?.toUriPart() ?: "all"
-        val genre = filters.firstInstanceOrNull<GenreFilter>()?.toUriPart() ?: "all"
-        val sort = filters.firstInstanceOrNull<SortFilter>()?.toUriPart() ?: "all"
-        val url = "$baseUrl/daftar-komik".toHttpUrl().newBuilder().apply {
-            if (type != "all") addQueryParameter("type", type)
-            if (status != "all") addQueryParameter("status", status)
-            if (genre != "all") addQueryParameter("genre", genre)
-            if (sort != "all" && sort != "popular") addQueryParameter("sort", sort)
-            if (sort == "popular") addQueryParameter("sort", "popular")
-            addQueryParameter("page", page.toString())
+
+        val url = listUrl().apply {
+            filters.filterIsInstance<UrlFilter>().forEach { it.addToUrl(this) }
         }.build()
-        return mangaListParse(client.get(url).asJsoup())
+        return getMangaList(url, page)
     }
 
-    private fun mangaListParse(doc: Document): MangasPage {
-        val cards = doc.select("article.comic-card")
-        val seen = mutableSetOf<String>()
-        val mangas = mutableListOf<SManga>()
-        if (cards.isNotEmpty()) {
-            for (el in cards) {
-                val a = el.selectFirst("a[href*=komik]") ?: continue
-                val href = a.absUrl("href")
-                if (!seen.add(href)) continue
-                val title = el.selectFirst("h3, .comic-card-title a, .comic-card-title")?.text()?.trim()
-                    ?: a.attr("title").trim().ifEmpty { null }
-                    ?: href.substringAfterLast("/").removeSuffix("cgbum").trim('-', '_').ifEmpty { null } ?: continue
-                if (title.length < 2) continue
-                mangas += SManga.create().apply {
-                    this.title = title
-                    setUrlWithoutDomain(href)
-                    thumbnail_url = el.selectFirst("img")?.let { it.absUrl("data-src").ifEmpty { it.absUrl("src") } }?.takeIf { it.isNotEmpty() }
-                }
-            }
-        }
-        if (mangas.isEmpty()) {
-            for (a in doc.select("a[href*=/komik/]")) {
-                val href = a.absUrl("href")
-                if (!seen.add(href)) continue
-                val t = a.text().trim()
-                if (t.length < 2 || t.length > 120) continue
-                if (href.contains("/genre/") || href.contains("/type/")) continue
-                mangas += SManga.create().apply {
-                    title = t
-                    setUrlWithoutDomain(href)
-                }
-                if (mangas.size >= 30) break
-            }
-        }
-        val hasNext = doc.selectFirst("a[rel=next], .pagination a:contains(Next), .pagination a:contains(Berikutnya)") != null || mangas.size >= 20
-        return MangasPage(mangas.distinctBy { it.url }, hasNext)
+    private fun listUrl(): HttpUrl.Builder = "$baseUrl/daftar-komik".toHttpUrl().newBuilder()
+
+    private suspend fun getMangaList(listing: HttpUrl, page: Int): MangasPage {
+        val url = nextPage?.takeIf { it.listing == listing && it.page == page }?.url
+            ?: listing.newBuilder().setQueryParameter("page", page.toString()).build()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
+        val mangas = document.select("article.comic-card").map(::mangaFromCard)
+        val next = document.selectFirst("a[rel=next]")?.absUrl("href")?.toHttpUrl()
+        nextPage = next?.let { NextPage(listing, page + 1, it) }
+        return MangasPage(mangas, next != null)
     }
 
-    override suspend fun fetchMangaUpdate(manga: SManga, chapters: List<SChapter>, fetchDetails: Boolean, fetchChapters: Boolean): SMangaUpdate {
-        val doc = client.get(getMangaUrl(manga)).asJsoup()
-        val details = parseDetails(doc).apply {
-            url = manga.url
-            if (title.isEmpty()) title = manga.title
-            initialized = true
-        }
-        val chs = parseChapters(doc)
-        return SMangaUpdate(details, chs)
+    private class NextPage(val listing: HttpUrl, val page: Int, val url: HttpUrl)
+
+    private fun mangaFromCard(element: Element): SManga {
+        val link = element.selectFirst("h3.comic-card-title a")!!
+        return SManga(
+            title = link.text(),
+            url = getUrlWithoutDomain(link.absUrl("href")),
+            thumbnailUrl = element.selectFirst("img")?.absUrl("src"),
+            status = parseStatus(element.selectFirst(".badge-status")?.text()),
+        )
     }
 
-    private fun parseDetails(doc: Document): SManga = SManga.create().apply {
-        title = doc.selectFirst("h1")?.text()?.trim()
-            ?: doc.selectFirst("meta[property=og:title]")?.attr("content")?.substringBefore(" Bahasa")?.trim().orEmpty()
-        thumbnail_url = doc.selectFirst("meta[property=og:image]")?.attr("content")
-            ?: doc.selectFirst("img[src*=covers], img[src*=cover]")?.absUrl("src")
-        // cgbum sinopsis full ada di div.synopsis-content / .comic-synopsis, og:description kepotong ~ CGBUM
-        val synopsisEl = doc.selectFirst(".synopsis-content, div.comic-synopsis .synopsis-content, div.comic-synopsis")
-        var synopsis = synopsisEl?.let { e ->
-            // clone remove toggle button
-            e.clone().apply { select("button").remove() }.text().trim()
-                .replace(Regex("\\s*~\\s*CGBUM\\s*$"), "").trim()
-        }?.takeIf { it.length > 40 }
-        if (synopsis == null) synopsis = doc.selectFirst("meta[property=og:description]")?.attr("content")?.takeIf { it.length > 40 }
-        if (synopsis == null) synopsis = doc.selectFirst("meta[name=description]")?.attr("content")?.takeIf { it.length > 40 }
-        description = synopsis
-        val statusText = doc.selectFirst(".comic-cover-badges, .badge-status, .comic-card-badges, .status, [class*=status]")?.text() ?: doc.body().text()
-        status = when {
-            statusText.contains("Ongoing", true) || statusText.contains("On Going", true) -> SManga.ONGOING
-            statusText.contains("Completed", true) || statusText.contains("Tamat", true) -> SManga.COMPLETED
-            else -> SManga.UNKNOWN
-        }
-        genre = doc.select("a[href*=genre]").joinToString { it.text().trim() }.takeIf { it.isNotEmpty() }
-        author = doc.selectFirst("a[href*=author]")?.text()?.trim()?.takeIf { it != "-" && it.isNotEmpty() }
+    override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
+        if (url.host != baseUrl.toHttpUrl().host) return null
+        val segments = url.pathSegments
+        if (segments.size < 2 || segments[0] !in MANGA_PATHS) return null
+        return getMangaUpdate(
+            SManga("/komik/${segments[1]}", ""),
+            emptyList(),
+            true,
+            false,
+        ).manga()
     }
 
-    private fun parseChapters(doc: Document): List<SChapter> {
-        var items = doc.select(".chapter-grid a.ch-grid-item, a.ch-grid-item")
-        if (items.isEmpty()) items = doc.select("a[href*=chapter]")
-        return items.mapNotNull { a ->
-            val href = a.absUrl("href").ifEmpty { a.attr("href") }
-            if (!href.contains("chapter")) return@mapNotNull null
-            val name = a.text().trim().ifEmpty { a.attr("title").trim() }.ifEmpty { "Ch. ${a.attr("data-chapter")}" }
-            if (name.isEmpty()) return@mapNotNull null
-            SChapter.create().apply {
-                this.name = name
-                setUrlWithoutDomain(href)
-                chapter_number = a.attr("data-chapter").toFloatOrNull()
-                    ?: chapterRegex.find(name)?.groupValues?.get(1)?.toFloatOrNull()
-                    ?: Regex("""chapter/(\d+)""").find(href)?.groupValues?.get(1)?.toFloatOrNull() ?: -1f
-                val dateText = a.parent()?.text() ?: a.attr("title")
-                date_upload = tryParseCgbumDate(dateText)
-            }
-        }.distinctBy { it.url }.sortedByDescending { it.chapter_number }
+    override suspend fun getMangaUpdate(
+        manga: SManga,
+        chapters: List<SChapter>,
+        fetchDetails: Boolean,
+        fetchChapters: Boolean,
+    ): SMangaUpdate {
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        return SMangaUpdate(
+            manga = parseDetails(document),
+            chapters = parseChapters(document),
+        )
     }
 
-    private fun tryParseCgbumDate(s: String): Long {
-        val t = s.lowercase(Locale.ROOT)
-        return when {
-            "menit lalu" in t -> {
-                val n = Regex("""(\d+)\s*menit""").find(t)?.groupValues?.get(1)?.toIntOrNull() ?: return 0
-                java.util.Calendar.getInstance().apply { add(java.util.Calendar.MINUTE, -n) }.timeInMillis
-            }
-            "jam lalu" in t -> {
-                val n = Regex("""(\d+)\s*jam""").find(t)?.groupValues?.get(1)?.toIntOrNull() ?: return 0
-                java.util.Calendar.getInstance().apply { add(java.util.Calendar.HOUR_OF_DAY, -n) }.timeInMillis
-            }
-            "hari lalu" in t -> {
-                val n = Regex("""(\d+)\s*hari""").find(t)?.groupValues?.get(1)?.toIntOrNull() ?: return 0
-                java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, -n) }.timeInMillis
-            }
-            "minggu lalu" in t -> {
-                val n = Regex("""(\d+)\s*minggu""").find(t)?.groupValues?.get(1)?.toIntOrNull() ?: return 0
-                java.util.Calendar.getInstance().apply { add(java.util.Calendar.WEEK_OF_YEAR, -n) }.timeInMillis
-            }
-            else -> dateFmt.tryParseDate(s, dateFmtJakarta) ?: 0L
-        }
+    private fun parseDetails(document: Document) = SManga(
+        url = getUrlWithoutDomain(document.location()),
+        title = document.selectFirst("button[data-title]")!!.attr("data-title"),
+        thumbnailUrl = document.selectFirst(".comic-cover img")?.absUrl("src"),
+        author = document.selectFirst(".meta-row:has(.meta-label:containsOwn(Author)) .meta-value")
+            ?.text()
+            ?.takeIf { it != "-" },
+        genres = buildList {
+            document.selectFirst(".meta-row:has(.meta-label:containsOwn(Tipe)) .meta-value")?.text()?.let(::add)
+            document.select(".comic-genres a.genre-pill").mapTo(this) { it.text() }
+        },
+        status = parseStatus(document.selectFirst(".comic-cover .badge-status")?.text()),
+        description = MarkdownDescription.Builder()
+            .description(document.selectFirst(".synopsis-content"))
+            .altTitles(document.selectFirst("p.comic-alt-title")?.text()?.split(",").orEmpty(), "Judul alternatif")
+            .build(),
+    )
+
+    private fun parseChapters(document: Document): List<SChapter> = document.select(".chapter-grid a.ch-grid-item").map { element ->
+        SChapter(
+            url = getUrlWithoutDomain(element.absUrl("href")),
+            name = element.text(),
+            chapterNumber = element.attr("data-chapter-sort").toFloatOrNull() ?: -1f,
+        )
+    }
+
+    override val supportsRelatedMangas = true
+
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        return document.select("section[aria-label=\"Komik terkait\"] article.comic-card").map(::mangaFromCard)
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val doc = client.get(getChapterUrl(chapter)).asJsoup()
-        val url = getChapterUrl(chapter)
-        var els = doc.select("#readerImages [data-url]")
-        if (els.isEmpty()) els = doc.select("[data-url]")
-        if (els.isEmpty()) els = doc.select("#readerImages img[src]")
-        return els.mapIndexedNotNull { i, el ->
-            val raw = el.attr("data-url").ifEmpty { el.attr("data-src") }.ifEmpty { el.absUrl("src") }.ifEmpty { el.attr("src") }
-            if (raw.isEmpty()) return@mapIndexedNotNull null
-            Page(i, url, raw)
+        val chapterUrl = getChapterUrl(chapter)
+        val document = client.get(chapterUrl, Fetch.DOCUMENT).asJsoup()
+        val readerAccess = document.selectFirst("script:containsData(__READER_ACCESS =)")!!.data()
+            .let { READER_ACCESS_REGEX.find(it)!!.groupValues[1] }
+            .parseAs<ReaderAccessDto>()
+        val endpoint = baseUrl.toHttpUrl().resolve(readerAccess.endpoint)!!
+        val fetch = Fetch.XHR.from(chapterUrl)
+        suspend fun access(body: ReaderAccessRequest) = client.post(endpoint, readerAccessHeaders, fetch, body.toJsonRequestBody())
+            .parseAs<ReaderAccessResponse>()
+
+        var response = access(ReaderAccessRequest(sid, readerAccess.page, grant))
+        response.challenge?.let { challenge ->
+            response = access(
+                ReaderAccessRequest(
+                    sid = sid,
+                    page = readerAccess.page,
+                    token = "",
+                    ticket = challenge.ticket,
+                    nonce = solveChallenge(challenge.seed, challenge.difficulty),
+                ),
+            )
         }
+        response.grant?.let { grant = it.token }
+
+        val images = response.resources?.let { decryptResources(it, readerAccess.page) }
+            ?: throw Exception("Gagal memuat gambar, coba lagi")
+        return images.mapIndexed { index, url ->
+            Page(index, imageUrl = url)
+        }
+    }
+
+    private fun decryptResources(resources: String, pageToken: String): List<String> {
+        val key = pageToken.substringAfterLast('.')
+        require(resources.startsWith("2."))
+
+        val array = Base64.decode(resources.drop(2), Base64.URL_SAFE or Base64.NO_WRAP)
+            .xorInPlace(key.decodeHex())
+            .decodeToString()
+            .parseAs<JsonElement>()
+            .array
+
+        val bases = array[0].array.map { it.string }
+        return array[1].array.map { bases[it.array[0].int] + it.array[1].string }
+    }
+
+    private fun solveChallenge(seed: String, difficulty: Int): String = generateSequence(0L) { it + 1 }
+        .first { nonce -> "$seed$nonce".sha256().leadingZeroBits() >= difficulty }
+        .toString()
+
+    private fun ByteArray.leadingZeroBits(): Int {
+        val index = indexOfFirst { it != 0.toByte() }
+        if (index == -1) return size * 8
+        return index * 8 + Integer.numberOfLeadingZeros(this[index].toInt() and 0xFF) - 24
+    }
+
+    override val supportsFilterFetching: Boolean get() = true
+
+    override suspend fun fetchFilterData(): JsonElement {
+        val document = client.get("$baseUrl/daftar-komik", Fetch.DOCUMENT).asJsoup()
+        return document.select("#filterForm input[name=\"genres[]\"]")
+            .map { it.attr("value") }
+            .toJsonElement()
+    }
+
+    override fun getFilterList(data: JsonElement?): FilterList = FilterList(
+        buildList {
+            add(Filter.Header("Saat mencari judul, hanya Urutkan pencarian yang dipakai"))
+            add(SearchSortFilter())
+            add(Filter.Separator())
+            add(SortFilter())
+            add(StatusFilter())
+            add(TypeFilter())
+            data?.parseAs<List<String>>()?.let { add(GenreFilter(it)) }
+        },
+    )
+
+    private fun parseStatus(status: String?): SManga.Status = when (status?.lowercase()) {
+        "ongoing" -> SManga.Status.ONGOING
+        "tamat" -> SManga.Status.COMPLETED
+        else -> SManga.Status.UNKNOWN
+    }
+
+    companion object {
+        private val MANGA_PATHS = setOf("komik", "baca")
+        private val READER_ACCESS_REGEX = Regex("""__READER_ACCESS\s*=\s*(\{.*?\});""")
     }
 }

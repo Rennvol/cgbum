@@ -1,13 +1,22 @@
 import io.github.keiyoushi.gradle.api.ContentWarning
-plugins { alias(kei.plugins.extension) }
+
+plugins {
+    alias(kei.plugins.extension)
+}
+
 keiyoushi {
-    name = "Cgbum"
-    versionCode = 8
-    libVersion = "1.6"
-    contentWarning = ContentWarning.SAFE
+    name = "CGBUM"
+    versionCode = 10
+    contentWarning = ContentWarning.MIXED
+
     source {
-        lang = "id"
         baseUrl = "https://cgbum.com"
+        lang = "id"
         id = 985734201847562310L
+    }
+
+    deeplink {
+        path("/komik/..*")
+        path("/baca/..*")
     }
 }
