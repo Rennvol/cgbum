@@ -3,7 +3,6 @@ plugins { alias(kei.plugins.extension) }
 keiyoushi {
     name = "MikoRokuX"
     versionCode = 7
-    libVersion = "1.6"
     contentWarning = ContentWarning.NSFW
     source {
         lang = "id"

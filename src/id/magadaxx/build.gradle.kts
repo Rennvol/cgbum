@@ -7,7 +7,6 @@ plugins {
 keiyoushi {
     name = "MagaDaxX"
     versionCode = 3
-    libVersion = "1.6"
     contentWarning = ContentWarning.SAFE
     source {
         lang = "id"
