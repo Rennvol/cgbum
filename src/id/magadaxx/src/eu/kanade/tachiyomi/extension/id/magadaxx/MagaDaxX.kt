@@ -96,23 +96,31 @@ abstract class MagaDaxX : KeiSource() {
                 if (!fetchChapters) {
                     chapters
                 } else {
-                    val url = "$apiBase/chapter".toHttpUrl().newBuilder()
-                        .addQueryParameter("manga", mangaId)
-                        .addQueryParameter("translatedLanguage[]", "id")
-                        .addQueryParameter("order[chapter]", "desc")
-                        .addQueryParameter("order[volume]", "desc")
-                        .addQueryParameter("limit", "100")
-                        .addQueryParameter("includes[]", "scanlation_group")
-                    ratings.forEach { url.addQueryParameter("contentRating[]", it) }
-                    url.addQueryParameter("includeFuturePublishAt", "0")
-                        .addQueryParameter("includeEmptyPages", "0")
-                    client.get(url.build(), Fetch.XHR).parseAs<ChapterListResponse>().data
-                        .filter { it.attributes?.chapter != null }
+                    // MangaDex sering menandai manga "tersedia bahasa id" padahal semua chapter id-nya
+                    // sudah dihapus/DMCA (isUnavailable=true) → daftar kosong. Fallback ke bahasa lain.
+                    val id = fetchChapters(mangaId, "id")
+                    (id.ifEmpty { fetchChapters(mangaId, null) })
                         .map { it.toSChapter() }
                         .sortedByDescending { it.number ?: 0.0 }
                 }
             },
         )
+    }
+
+    /** [lang] null = semua bahasa (fallback kalau chapter bahasa Indonesia tidak tersedia). */
+    private suspend fun fetchChapters(mangaId: String, lang: String?): List<ChapterData> {
+        // /feed: satu panggilan, limit besar (endpoint /chapter dibatasi 100 untuk query non-feed).
+        val url = "$apiBase/manga/$mangaId/feed".toHttpUrl().newBuilder()
+            .addQueryParameter("order[chapter]", "desc")
+            .addQueryParameter("order[volume]", "desc")
+            .addQueryParameter("limit", "500")
+            .addQueryParameter("includes[]", "scanlation_group")
+        if (lang != null) url.addQueryParameter("translatedLanguage[]", lang)
+        ratings.forEach { url.addQueryParameter("contentRating[]", it) }
+        url.addQueryParameter("includeFuturePublishAt", "0")
+            .addQueryParameter("includeEmptyPages", "0")
+        return client.get(url.build(), Fetch.XHR).parseAs<ChapterListResponse>().data
+            .filter { it.attributes?.isUnavailable != true }
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
@@ -179,10 +187,11 @@ abstract class MagaDaxX : KeiSource() {
         val a = attributes
         val vol = a?.volume?.takeIf { it.isNotBlank() }?.let { "Vol.$it " } ?: ""
         val ch = a?.chapter?.takeIf { it.isNotBlank() }?.let { "Ch.$it" } ?: "Oneshot"
+        val lang = a?.translatedLanguage?.takeIf { it.isNotBlank() && it != "id" }?.let { " [$it]" } ?: ""
         val t = a?.title?.takeIf { it.isNotBlank() }?.let { " - $it" } ?: ""
         return SChapter(
             url = "/chapter/$id",
-            name = "$vol$ch$t".trim(),
+            name = "$vol$ch$lang$t".trim(),
             number = a?.chapter?.toDoubleOrNull(),
             dateUpload = a?.publishAt?.let { Instant.tryParse(it) } ?: 0L,
             scanlators = relationships.filter { it.type == "scanlation_group" }.mapNotNull { it.attributes?.name },
@@ -250,6 +259,8 @@ abstract class MagaDaxX : KeiSource() {
         val volume: String? = null,
         val chapter: String? = null,
         val publishAt: String? = null,
+        val translatedLanguage: String? = null,
+        val isUnavailable: Boolean = false,
     )
 
     @Serializable
