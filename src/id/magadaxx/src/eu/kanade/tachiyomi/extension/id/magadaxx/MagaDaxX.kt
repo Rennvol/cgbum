@@ -51,8 +51,7 @@ abstract class MagaDaxX : KeiSource() {
 
     override suspend fun getLatestMangaList(page: Int): MangasPage = mangaList(page, "latestUploadedChapter")
 
-    override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage =
-        mangaList(page, if (query.isBlank()) "followedCount" else "relevance", query)
+    override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage = mangaList(page, if (query.isBlank()) "followedCount" else "relevance", query)
 
     override suspend fun getMangaUpdate(
         manga: SManga,
@@ -151,10 +150,9 @@ abstract class MagaDaxX : KeiSource() {
             ?: attributes?.title?.values?.firstOrNull()
             ?: id
 
-    private fun MangaData.coverUrl(): String? =
-        relationships.firstOrNull { it.type == "cover_art" }?.attributes?.fileName?.let { fn ->
-            "https://uploads.mangadex.org/covers/$id/$fn.512.jpg"
-        }
+    private fun MangaData.coverUrl(): String? = relationships.firstOrNull { it.type == "cover_art" }?.attributes?.fileName?.let { fn ->
+        "https://uploads.mangadex.org/covers/$id/$fn.512.jpg"
+    }
 
     private fun ChapterData.toSChapter(): SChapter {
         val a = attributes
