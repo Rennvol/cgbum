@@ -14,6 +14,7 @@ import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -32,7 +33,12 @@ abstract class MagaDaxX : KeiSource() {
 
     private fun mangaIdOf(manga: SManga): String = manga.url.substringAfterLast("/")
 
-    private suspend fun mangaList(page: Int, order: String, query: String? = null): MangasPage {
+    private suspend fun mangaList(
+        page: Int,
+        order: String,
+        query: String? = null,
+        filters: FilterList = FilterList(),
+    ): MangasPage {
         val offset = (page - 1) * perPage
         val url = "$apiBase/manga".toHttpUrl().newBuilder()
             .addQueryParameter("group", groupId)
@@ -43,6 +49,9 @@ abstract class MagaDaxX : KeiSource() {
             .addQueryParameter("offset", "$offset")
         ratings.forEach { url.addQueryParameter("contentRating[]", it) }
         if (!query.isNullOrBlank()) url.addQueryParameter("title", query)
+        filters.filterIsInstance<StatusFilter>().firstOrNull()?.value?.takeIf { it.isNotEmpty() }
+            ?.let { url.addQueryParameter("status[]", it) }
+        filters.filterIsInstance<TagList>().forEach { it.addToUrl(url) }
         val dto = client.get(url.build(), Fetch.XHR).parseAs<MangaListResponse>()
         return MangasPage(dto.data.map { it.toSManga() }, offset + dto.data.size < dto.total)
     }
@@ -51,7 +60,14 @@ abstract class MagaDaxX : KeiSource() {
 
     override suspend fun getLatestMangaList(page: Int): MangasPage = mangaList(page, "latestUploadedChapter")
 
-    override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage = mangaList(page, if (query.isBlank()) "followedCount" else "relevance", query)
+    override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
+        val order = filters.filterIsInstance<SortFilter>().firstOrNull()?.value
+            ?: if (query.isBlank()) "followedCount" else "relevance"
+        val sort = if (query.isBlank()) order else "relevance"
+        return mangaList(page, sort, query, filters)
+    }
+
+    override fun getFilterList(data: JsonElement?): FilterList = FilterList(mangaFilters())
 
     override suspend fun getMangaUpdate(
         manga: SManga,
