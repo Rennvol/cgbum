@@ -28,6 +28,9 @@ abstract class MagaDaxX : KeiSource() {
 
     private val groupId = "9c1485d9-9736-4f07-b58f-ffd4ff02e68f" // Mus World
     private val apiBase = "https://api.mangadex.org"
+
+    /** Sumber "Semua": home & filter tanpa batasan group Mus World. */
+    private val allManga: Boolean get() = name.contains("(Semua)")
     private val perPage = 20
     private val ratings = listOf("safe", "suggestive", "erotica", "pornographic")
 
@@ -41,13 +44,13 @@ abstract class MagaDaxX : KeiSource() {
     ): MangasPage {
         val offset = (page - 1) * perPage
         val url = "$apiBase/manga".toHttpUrl().newBuilder()
-            .addQueryParameter("group", groupId)
             .addQueryParameter("availableTranslatedLanguage[]", "id")
             .addQueryParameter("includes[]", "cover_art")
             .addQueryParameter("order[$order]", "desc")
             .addQueryParameter("limit", "$perPage")
             .addQueryParameter("offset", "$offset")
         ratings.forEach { url.addQueryParameter("contentRating[]", it) }
+        if (!allManga) url.addQueryParameter("group", groupId)
         if (!query.isNullOrBlank()) url.addQueryParameter("title", query)
         filters.filterIsInstance<StatusFilter>().firstOrNull()?.value?.takeIf { it.isNotEmpty() }
             ?.let { url.addQueryParameter("status[]", it) }
@@ -162,7 +165,9 @@ abstract class MagaDaxX : KeiSource() {
 
     private val MangaData.title: String
         get() = attributes?.title?.get("id")
+            ?: attributes?.altTitles?.firstNotNullOfOrNull { it["id"] }
             ?: attributes?.title?.get("en")
+            ?: attributes?.altTitles?.firstNotNullOfOrNull { it["en"] }
             ?: attributes?.title?.values?.firstOrNull()
             ?: id
 

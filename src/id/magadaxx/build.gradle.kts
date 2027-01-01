@@ -6,11 +6,20 @@ plugins {
 
 keiyoushi {
     name = "MagaDaxX"
-    versionCode = 5
+    versionCode = 6
     contentWarning = ContentWarning.SAFE
+
     source {
+        name = "MagaDaxX"
         lang = "id"
         baseUrl = "https://mangadex.org"
         id = 985734201847562311L
+    }
+
+    source {
+        name = "MagaDaxX (Semua)"
+        lang = "id"
+        baseUrl = "https://mangadex.org"
+        id = 985734201847562313L
     }
 }
