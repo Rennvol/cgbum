@@ -41,8 +41,7 @@ def enc(items):
         else: o += wr_varint(p)
     return bytes(o)
 
-PKG = "eu.kanade.tachiyomi.extension.id.magadaxx"
-OLD, NEW, CODE, NAME = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+PKG, OLD, NEW, CODE, NAME = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
 
 raw = gzip.decompress(open("index.pb", "rb").read())
 hits = 0
