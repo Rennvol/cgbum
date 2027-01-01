@@ -6,7 +6,7 @@ plugins {
 
 keiyoushi {
     name = "MagaDaxX"
-    versionCode = 6
+    versionCode = 7
     contentWarning = ContentWarning.SAFE
 
     source {
@@ -17,7 +17,7 @@ keiyoushi {
     }
 
     source {
-        name = "MagaDaxX (Semua)"
+        name = "MagaDaxX (Mus World)"
         lang = "id"
         baseUrl = "https://mangadex.org"
         id = 985734201847562313L

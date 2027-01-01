@@ -29,8 +29,8 @@ abstract class MagaDaxX : KeiSource() {
     private val groupId = "9c1485d9-9736-4f07-b58f-ffd4ff02e68f" // Mus World
     private val apiBase = "https://api.mangadex.org"
 
-    /** Sumber "Semua": home & filter tanpa batasan group Mus World. */
-    private val allManga: Boolean get() = name.contains("(Semua)")
+    /** Sumber "MagaDaxX" = seluruh MangaDex; sumber "(Mus World)" dibatasi ke grup itu. */
+    private val musWorldOnly: Boolean get() = name.contains("Mus World")
     private val perPage = 20
     private val ratings = listOf("safe", "suggestive", "erotica", "pornographic")
 
@@ -50,7 +50,7 @@ abstract class MagaDaxX : KeiSource() {
             .addQueryParameter("limit", "$perPage")
             .addQueryParameter("offset", "$offset")
         ratings.forEach { url.addQueryParameter("contentRating[]", it) }
-        if (!allManga) url.addQueryParameter("group", groupId)
+        if (musWorldOnly) url.addQueryParameter("group", groupId)
         if (!query.isNullOrBlank()) url.addQueryParameter("title", query)
         filters.filterIsInstance<StatusFilter>().firstOrNull()?.value?.takeIf { it.isNotEmpty() }
             ?.let { url.addQueryParameter("status[]", it) }
