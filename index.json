@@ -11,13 +11,13 @@
         "name": "Cgbum",
         "packageName": "eu.kanade.tachiyomi.extension.id.cgbum",
         "resources": {
-          "apkUrl": "https://github.com/Rennvol/cgbum/releases/download/v1.6.10/tachiyomi-id.cgbum-v1.6.10.apk",
+          "apkUrl": "https://github.com/Rennvol/cgbum/releases/download/cgbum-v1.6.11/tachiyomi-id.cgbum-v1.6.11.apk",
           "iconUrl": "https://cdn.jsdelivr.net/gh/Rennvol/cgbum@main/src/id/cgbum/res/mipmap-xhdpi/ic_launcher.png",
-          "jarUrl": "https://github.com/Rennvol/cgbum/releases/download/v1.6.10/tachiyomi-id.cgbum-v1.6.10.apk"
+          "jarUrl": "https://github.com/Rennvol/cgbum/releases/download/cgbum-v1.6.11/tachiyomi-id.cgbum-v1.6.11.apk"
         },
         "extensionLib": "1.6",
-        "versionCode": "106010",
-        "versionName": "1.6.10",
+        "versionCode": "106011",
+        "versionName": "1.6.11",
         "contentWarning": "CONTENT_WARNING_SAFE",
         "sources": [
           {
@@ -27,7 +27,7 @@
             "homeUrl": "https://cgbum.com"
           }
         ],
-        "apkUrl": "https://github.com/Rennvol/cgbum/releases/download/v1.6.10/tachiyomi-id.cgbum-v1.6.10.apk"
+        "apkUrl": "https://github.com/Rennvol/cgbum/releases/download/cgbum-v1.6.11/tachiyomi-id.cgbum-v1.6.11.apk"
       },
       {
         "name": "MagaDaxX",
