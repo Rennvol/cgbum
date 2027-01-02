@@ -139,7 +139,7 @@ abstract class Cgbum : KeiSource() {
         SChapter(
             url = getUrlWithoutDomain(element.absUrl("href")),
             name = element.text(),
-            chapterNumber = element.attr("data-chapter-sort").toFloatOrNull() ?: -1f,
+            number = element.attr("data-chapter-sort").toDoubleOrNull(),
         )
     }
 
