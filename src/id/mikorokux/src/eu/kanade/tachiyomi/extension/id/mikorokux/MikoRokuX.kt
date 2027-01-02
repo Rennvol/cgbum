@@ -1,16 +1,16 @@
 package eu.kanade.tachiyomi.extension.id.mikorokux
 
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import kotlinx.serialization.Serializable
@@ -28,9 +28,9 @@ abstract class MikoRokuX : KeiSource() {
         rateLimit(2)
     }
 
-    override fun imageRequest(page: Page): Request {
+    override fun getImageRequest(page: Page): Request {
         val h = headers.newBuilder().set("Referer", "https://www.mikodrive.my.id/").build()
-        return GET(page.imageUrl!!, h)
+        return Request.Builder().url(page.imageUrl!!).headers(h).build()
     }
 
     private val jsonLenient = Json {
@@ -68,27 +68,29 @@ abstract class MikoRokuX : KeiSource() {
     )
 
     private suspend fun fetchAllManga(): List<AllManga> = try {
-        val req = Request.Builder().url(allMangaUrl).cacheControl(CacheControl.FORCE_NETWORK).build()
-        val txt = client.newCall(req).execute().use { it.body.string() }
+        val txt = client.get(allMangaUrl, Fetch.NONE, CacheControl.FORCE_NETWORK).use { it.body.string() }
         jsonLenient.decodeFromString<List<AllManga>>(txt)
     } catch (_: Exception) {
         emptyList()
     }
 
-    private fun AllManga.toSManga(): SManga = SManga.create().apply {
-        title = this@toSManga.title
-        url = "/manga/${this@toSManga.slug}"
-        val raw = this@toSManga.img.takeIf { it.isNotBlank() } ?: ""
-        thumbnail_url = when {
+    private fun AllManga.toSManga(): SManga = SManga(
+        url = "/manga/${this@toSManga.slug}",
+        title = this@toSManga.title,
+        thumbnailUrl = coverOf(this@toSManga),
+    )
+
+    private fun coverOf(m: AllManga): String? {
+        val raw = m.img.takeIf { it.isNotBlank() } ?: ""
+        return when {
             raw.startsWith("http") -> raw
-            coverFix.containsKey(this@toSManga.slug) -> coverFix[this@toSManga.slug]
-            raw.isNotBlank() -> null
+            coverFix.containsKey(m.slug) -> coverFix[m.slug]
             else -> null
         }
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = mangaList(page, "", null)
-    override suspend fun getLatestUpdates(page: Int): MangasPage = mangaList(page, "", null)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = mangaList(page, "", null)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = mangaList(page, "", null)
 
     override fun getFilterList(data: kotlinx.serialization.json.JsonElement?): FilterList = FilterList(TypeFilter(), StatusFilter(), GenreFilter(), SortFilter())
 
@@ -118,33 +120,38 @@ abstract class MikoRokuX : KeiSource() {
         return MangasPage(slice, to < filtered.size)
     }
 
-    override suspend fun fetchMangaUpdate(manga: SManga, chapters: List<SChapter>, fetchDetails: Boolean, fetchChapters: Boolean): SMangaUpdate {
+    override suspend fun getMangaUpdate(
+        manga: SManga,
+        chapters: List<SChapter>,
+        fetchDetails: Boolean,
+        fetchChapters: Boolean,
+    ): SMangaUpdate {
         val slug = manga.url.substringAfterLast("/").substringBefore("?")
         var details: SManga? = null
         var chs: List<SChapter>? = null
         if (fetchDetails) {
             val all = fetchAllManga()
             val m = all.find { it.slug == slug }
-            details = SManga.create().apply {
-                url = manga.url
-                title = m?.title ?: manga.title
-                thumbnail_url = when {
-                    m?.img?.startsWith("http") == true -> m.img
-                    m != null && coverFix.containsKey(slug) -> coverFix[slug]
-                    m?.img?.isNotBlank() == true -> manga.thumbnail_url
-                    else -> m?.img ?: manga.thumbnail_url
-                }
-                description = m?.desc?.takeIf { it.length > 20 }
-                author = m?.author?.takeIf { it.isNotBlank() && it != "-" }
-                artist = m?.artist?.takeIf { it.isNotBlank() && it != "-" }
-                genre = m?.genres?.joinToString(", ")
+            details = SManga(
+                url = manga.url,
+                title = m?.title ?: manga.title,
+                thumbnailUrl = when {
+                    m == null -> manga.thumbnailUrl
+                    m.img.startsWith("http") -> m.img
+                    coverFix.containsKey(slug) -> coverFix[slug]
+                    else -> manga.thumbnailUrl
+                },
+                description = m?.desc?.takeIf { it.length > 20 },
+                author = m?.author?.takeIf { it.isNotBlank() && it != "-" },
+                artist = m?.artist?.takeIf { it.isNotBlank() && it != "-" },
+                genres = m?.genres?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty(),
                 status = when (m?.status?.lowercase()) {
-                    "ongoing" -> SManga.ONGOING
-                    "completed" -> SManga.COMPLETED
-                    else -> SManga.UNKNOWN
-                }
-                initialized = true
-            }
+                    "ongoing" -> SManga.Status.ONGOING
+                    "completed" -> SManga.Status.COMPLETED
+                    else -> SManga.Status.UNKNOWN
+                },
+                initialized = true,
+            )
         }
         if (fetchChapters) {
             val title = details?.title ?: manga.title
@@ -164,7 +171,7 @@ abstract class MikoRokuX : KeiSource() {
         val out = mutableListOf<SChapter>()
         for (feedUrl in feeds) {
             try {
-                val txt = client.newCall(Request.Builder().url(feedUrl).cacheControl(CacheControl.FORCE_NETWORK).build()).execute().use { it.body.string() }
+                val txt = client.get(feedUrl, Fetch.NONE, CacheControl.FORCE_NETWORK).use { it.body.string() }
                 val root = jsonLenient.parseToJsonElement(txt)
                 val entries = root.let { el ->
                     try {
@@ -192,16 +199,16 @@ abstract class MikoRokuX : KeiSource() {
                     if (!seen.add(key)) continue
                     val t = obj["published"]?.let { (it as? kotlinx.serialization.json.JsonObject)?.get("\$t")?.let { v -> (v as? kotlinx.serialization.json.JsonPrimitive)?.content } }
                         ?: obj["updated"]?.let { (it as? kotlinx.serialization.json.JsonObject)?.get("\$t")?.let { v -> (v as? kotlinx.serialization.json.JsonPrimitive)?.content } } ?: ""
-                    out += SChapter.create().apply {
-                        name = rawTitle
-                        url = href
-                        chapter_number = num.toFloatOrNull() ?: -1f
-                        date_upload = try {
+                    out += SChapter(
+                        url = href,
+                        name = rawTitle,
+                        number = num.toFloatOrNull()?.toDouble(),
+                        dateUpload = try {
                             java.time.Instant.parse(t).toEpochMilli()
                         } catch (_: Exception) {
                             0L
-                        }
-                    }
+                        },
+                    )
                 }
             } catch (_: Exception) { }
         }
@@ -209,10 +216,10 @@ abstract class MikoRokuX : KeiSource() {
             val simple = title.replace(Regex("[^A-Za-z0-9 ]"), " ").trim().split(Regex("\\s+")).take(2).joinToString(" ")
             if (simple.length >= 3 && simple.lowercase() != title.lowercase()) {
                 val retry = fetchChaptersBloggerSimple(simple, seen, out)
-                if (retry.isNotEmpty()) return retry.sortedByDescending { it.chapter_number }
+                if (retry.isNotEmpty()) return retry.sortedByDescending { it.number }
             }
         }
-        return out.sortedByDescending { it.chapter_number }
+        return out.sortedByDescending { it.number }
     }
 
     private suspend fun fetchChaptersBloggerSimple(qSimple: String, seen: MutableSet<String>, out: MutableList<SChapter>): List<SChapter> {
@@ -222,7 +229,7 @@ abstract class MikoRokuX : KeiSource() {
             "https://www.yomidays.my.id/feeds/posts/default?alt=json&max-results=500&q=$q",
         )) {
             try {
-                val txt = client.newCall(Request.Builder().url(feedUrl).cacheControl(CacheControl.FORCE_NETWORK).build()).execute().use { it.body.string() }
+                val txt = client.get(feedUrl, Fetch.NONE, CacheControl.FORCE_NETWORK).use { it.body.string() }
                 val root = jsonLenient.parseToJsonElement(txt)
                 val entries = root.let { el ->
                     try {
@@ -248,16 +255,16 @@ abstract class MikoRokuX : KeiSource() {
                     val num = extractChapterNumber(rawTitle, href)
                     if (!seen.add(chapterKey(num))) continue
                     val tt = obj["published"]?.let { (it as? kotlinx.serialization.json.JsonObject)?.get("\$t")?.let { v -> (v as? kotlinx.serialization.json.JsonPrimitive)?.content } } ?: obj["updated"]?.let { (it as? kotlinx.serialization.json.JsonObject)?.get("\$t")?.let { v -> (v as? kotlinx.serialization.json.JsonPrimitive)?.content } } ?: ""
-                    out += SChapter.create().apply {
-                        name = rawTitle
-                        url = href
-                        chapter_number = num.toFloatOrNull() ?: -1f
-                        date_upload = try {
+                    out += SChapter(
+                        url = href,
+                        name = rawTitle,
+                        number = num.toFloatOrNull()?.toDouble(),
+                        dateUpload = try {
                             java.time.Instant.parse(tt).toEpochMilli()
                         } catch (_: Exception) {
                             0L
-                        }
-                    }
+                        },
+                    )
                 }
             } catch (_: Exception) { }
         }
@@ -301,13 +308,12 @@ abstract class MikoRokuX : KeiSource() {
         return "?"
     }
 
-    override fun getChapterUrl(chapter: SChapter): String = if (chapter.url.startsWith("http")) chapter.url else baseUrl + chapter.url
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val url = getChapterUrl(chapter)
+        val url = if (chapter.url.startsWith("http")) chapter.url else baseUrl + chapter.url
         // chapter url is Blogger post URL; fetch and extract <img src>
         return try {
-            val doc = client.get(url).asJsoup()
+            val doc = client.get(url, Fetch.DOCUMENT).asJsoup()
             var els = doc.select("div.separator a[href] img[src]")
             if (els.isEmpty()) els = doc.select("img[src*=blogger.googleusercontent]")
             if (els.isEmpty()) els = doc.select("#readerImages [data-url]")
